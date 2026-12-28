@@ -1,0 +1,46 @@
+name: Bootstrap project files
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack project files
+        id: unpack
+        run: |
+          shopt -s nullglob
+          archives=(site*.tar.gz)
+          if [ ${#archives[@]} -eq 0 ]; then
+            echo "no project archive in the repo, nothing to unpack"
+            exit 0
+          fi
+          for archive in "${archives[@]}"; do
+            echo "unpacking $archive"
+            tar -xzf "$archive"
+            rm -f "$archive"
+          done
+          git config user.name "abrahammohamed143-bit"
+          git config user.email "abrahammohamed143@gmail.com"
+          git add -A
+          git commit -m "سوبر ماركت: تحديث الملفات" || echo "nothing to commit"
+          git push origin HEAD:main
+          echo "unpacked=true" >> "$GITHUB_OUTPUT"
+
+      - name: Start the deploy and APK builds
+        if: steps.unpack.outputs.unpacked == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main || true
+          sleep 3
+          gh workflow run build-android-apk.yml --repo "$GITHUB_REPOSITORY" --ref main || true
