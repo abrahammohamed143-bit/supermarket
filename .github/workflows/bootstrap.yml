@@ -1,4 +1,4 @@
-name: Bootstrap project files
+name: Build and deploy supermarket
 
 on:
   push:
@@ -7,17 +7,23 @@ on:
 
 permissions:
   contents: write
-  actions: write
-  workflows: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: supermarket-pipeline
+  cancel-in-progress: false
 
 jobs:
   unpack:
     runs-on: ubuntu-latest
+    outputs:
+      unpacked: ${{ steps.check.outputs.unpacked }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Unpack project files
-        id: unpack
+        id: check
         run: |
           shopt -s nullglob
           archives=(site*.tar.gz)
@@ -37,11 +43,79 @@ jobs:
           git push origin HEAD:main
           echo "unpacked=true" >> "$GITHUB_OUTPUT"
 
-      - name: Start the deploy and APK builds
-        if: steps.unpack.outputs.unpacked == 'true'
+  deploy:
+    needs: unpack
+    if: needs.unpack.outputs.unpacked == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout latest main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - name: Upload site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  apk:
+    needs: unpack
+    if: needs.unpack.outputs.unpacked == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout latest main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android build packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Sync web app assets into Android
+        run: |
+          cp app.js index.html styles.css manifest.webmanifest sw.js icon.svg android/app/src/main/assets/
+          sed -i "s/__ANDROID_BUILD_NUMBER__/${GITHUB_RUN_NUMBER}/" android/app/src/main/assets/app.js
+          grep -q "ANDROID_BUILD_NUMBER = \"${GITHUB_RUN_NUMBER}\"" android/app/src/main/assets/app.js \
+            || { echo "build number stamp failed"; exit 1; }
+
+      - name: Build APK
+        working-directory: android
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Prepare APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk ./supermarket.apk
+
+      - name: Publish downloadable APK release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main || true
-          sleep 3
-          gh workflow run build-android-apk.yml --repo "$GITHUB_REPOSITORY" --ref main || true
+          gh release create "apk-build-${GITHUB_RUN_NUMBER}" ./supermarket.apk \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "سوبر ماركت APK - ${GITHUB_RUN_NUMBER}" \
+            --notes "نسخة أندرويد من تطبيق سوبر ماركت — قايمة الأسعار بتاعتك." \
+            --latest
