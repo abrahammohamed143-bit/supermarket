@@ -1,0 +1,22 @@
+plugins {
+    id "com.android.application"
+}
+
+def buildNumber = Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
+
+android {
+    namespace "com.supermarket.app"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.supermarket.app"
+        minSdk 23
+        targetSdk 35
+        versionCode buildNumber
+        versionName "1." + buildNumber
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core:1.13.1"
+}
