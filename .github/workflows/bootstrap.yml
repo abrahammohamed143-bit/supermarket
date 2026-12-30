@@ -107,15 +107,38 @@ jobs:
         working-directory: android
         run: gradle --no-daemon :app:assembleDebug
 
-      - name: Prepare APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk ./supermarket.apk
+      # التوقيع بمفتاح التطبيق الثابت (سِر في الريبو). كل نسخة بتتوقّع بنفس المفتاح،
+      # فالتحديث بيركب فوق القديم والبيانات بتفضل. لو البصمة اتغيرت، البناء بيفشل.
+      - name: Sign APK with the app fixed key
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+        run: |
+          set -e
+          [ -n "$KEYSTORE_B64" ] || { echo "secret SIGNING_KEYSTORE_B64 is missing"; exit 1; }
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
+          echo "build-tools: $BT"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          cp android/app/build/outputs/apk/debug/app-debug.apk unsigned.apk
+          "$BT/zipalign" -f -p 4 unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-type PKCS12 \
+            --ks-pass pass:"$KEYSTORE_PASSWORD" --ks-key-alias supermarket \
+            --key-pass pass:"$KEYSTORE_PASSWORD" \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --out supermarket.apk aligned.apk
+          DIGEST=$("$BT/apksigner" verify --print-certs supermarket.apk | grep -i "SHA-256 digest" | head -1 | sed 's/.*digest: *//' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "signing certificate sha256: $DIGEST"
+          [ "$DIGEST" = "91801dab33c2c8a26b1d38eaadb322aac7255ba9ae45909e8eb20c72651e2ffc" ] || { echo "unexpected signing key: التوقيع اتغير عن مفتاح التطبيق الثابت"; exit 1; }
 
       - name: Publish downloadable APK release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "apk-build-${GITHUB_RUN_NUMBER}" ./supermarket.apk \
+          set -e
+          TAG="apk-build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" ./supermarket.apk \
             --repo "${GITHUB_REPOSITORY}" \
             --title "سوبر ماركت APK - ${GITHUB_RUN_NUMBER}" \
-            --notes "نسخة أندرويد من تطبيق سوبر ماركت — قايمة الأسعار بتاعتك." \
-            --latest
+            --notes "نسخة أندرويد من تطبيق سوبر ماركت — قايمة الأسعار بتاعتك. موقّعة بمفتاح التطبيق الثابت — بتركب فوق النسخة اللي قبلها." \
+            --latest \
+          || gh release upload "$TAG" ./supermarket.apk --clobber --repo "${GITHUB_REPOSITORY}"
